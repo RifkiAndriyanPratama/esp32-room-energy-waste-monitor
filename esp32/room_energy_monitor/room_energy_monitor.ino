@@ -43,7 +43,7 @@ double rupiahTerbuang(uint32_t lampuMs, uint32_t acMs) {
 }
 
 // variabel status
-uint32_t prevMs = 0, lastMotion = 0, lastDht = 0, lastPrint = 0, lastWifi = 0;
+uint32_t prevMs = 0, lastMotion = 0, lastDht = 0, lastPrint = 0, lastWifi = 0, lastCoba = 0;
 uint32_t lampuMs = 0, acMs = 0, borosMs = 0;
 bool lamp = false, ac = false, adaOrang = false, sudahKirim = false;
 float suhu = NAN;
@@ -58,14 +58,14 @@ void pastikanWifi() {
   WiFi.begin(WIFI_SSID, WIFI_PASS);
 }
 
-void kirimKe(const String& chatId, const String& pesan) {
+bool kirimKe(const String& chatId, const String& pesan) {
   Serial.println("[TELEGRAM -> " + chatId + "] " + pesan);
   if (WiFi.status() != WL_CONNECTED) {
     Serial.println("[TELEGRAM] Gagal kirim: WiFi belum tersambung");
-    return;
+    return false;
   }
   WiFiClientSecure client;
-  client.setInsecure();
+  client.setInsecure();        
   HTTPClient http;
   http.setTimeout(4000);
   http.begin(client, String("https://api.telegram.org/bot") + BOT_TOKEN + "/sendMessage");
@@ -73,15 +73,17 @@ void kirimKe(const String& chatId, const String& pesan) {
   int httpCode = http.POST(String("{\"chat_id\":\"") + chatId + "\",\"text\":\"" + pesan + "\"}");
   Serial.printf("[TELEGRAM] HTTP %d\n", httpCode);
   http.end();
+  return httpCode == 200;
 }
 #endif
 
-void kirimPeringatan(const String& pesan) {
+bool kirimPeringatan(const String& pesan) {
 #if PAKAI_TELEGRAM
   pastikanWifi();
-  kirimKe(CHAT_ID, pesan);
+  return kirimKe(CHAT_ID, pesan);
 #else
   Serial.println("[SIMULASI TELEGRAM] " + pesan);
+  return true;
 #endif
 }
 
@@ -140,9 +142,9 @@ void loop() {
     if (ac)   acMs += dt;
     borosMs += dt;
 
-    if (borosMs >= BATAS_ALERT && !sudahKirim) {
-      sudahKirim = true;
-      kirimPeringatan(String("Peringatan: ruangan kosong, ") + (lamp ? "lampu " : "") +
+    if (borosMs >= BATAS_ALERT && !sudahKirim && now - lastCoba >= 10000UL) {
+      lastCoba = now;// jika gagal, coba lagi 10 dtk kemudian
+      sudahKirim = kirimPeringatan(String("Peringatan: ruangan kosong, ") + (lamp ? "lampu " : "") +
                       (ac ? "AC " : "") + "menyala " + (borosMs / 1000) +
                       " detik. Perkiraan terbuang Rp" + String(rupiahTerbuang(lampuMs, acMs), 2));
     }
