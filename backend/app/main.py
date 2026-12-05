@@ -3,7 +3,7 @@ import sqlite3
 import threading
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from typing import Optional
 from zoneinfo import ZoneInfo
@@ -12,7 +12,7 @@ from dotenv import load_dotenv
 from fastapi import FastAPI, Header, HTTPException
 from pydantic import BaseModel
 from telegram import BotCommand, Update
-from telegram.ext import Application, CommandHandler, ContextTypes, filters
+from telegram.ext import Application, CommandHandler, ContextTypes, MessageHandler, filters
 
 load_dotenv()
 
@@ -20,12 +20,15 @@ API_KEY = os.getenv("API_KEY", "")
 DB_PATH = os.getenv("DB_PATH", str(Path(__file__).resolve().parents[2] / "data" / "energy_monitor.db"))
 TOKEN = os.getenv("BOT_TOKEN", "")
 ALLOWED = [int(x) for x in os.getenv("ALLOWED_CHAT_IDS", "").replace(" ", "").split(",") if x]
-WATT_LAMPU = float(os.getenv("WATT_LAMPU", "35"))
+WATT_LAMPU = float(os.getenv("WATT_LAMPU", "10"))
 WATT_AC = float(os.getenv("WATT_AC", "500"))
 TARIF = float(os.getenv("TARIF_KWH", "1500"))
 TIMEOUT_OFFLINE = 30   # detik tanpa data = alat dianggap tidak terhubung
 SIMPAN_TIAP = 30       # detik, jeda minimal simpan pembacaan jika kondisi tidak berubah
 WIB = ZoneInfo("Asia/Jakarta")
+BULAN = ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des"]
+# contoh perintah: /histori_1_12_26  (hari_bulan_tahun dua digit)
+RE_HISTORI = r"^/histori_(\d{1,2})_(\d{1,2})_(\d{2})(@\w+)?$"
 
 # database
 _lock = threading.Lock()
@@ -130,6 +133,10 @@ def hitung_rupiah(lampu_s: float, ac_s: float) -> float:
     kwh = (WATT_LAMPU * lampu_s + WATT_AC * ac_s) / 1000 / 3600
     return kwh * TARIF
 
+def tgl_cantik(iso: str) -> str:
+    d = date.fromisoformat(iso)
+    return f"{d.day} {BULAN[d.month - 1]} {d.year}"
+
 # teks balasan
 def teks_info_orang(now: datetime) -> str:
     if state.data is None or state.last_seen is None:
@@ -156,15 +163,51 @@ def teks_status(now: datetime) -> str:
             f"Suhu: {suhu}\nOrang: {'ADA' if d.orang else 'KOSONG'}\n"
             f"Terbuang hari ini: {fmt_rp(rp)}")
 
+def teks_histori_list(now: datetime) -> str:
+    rows = q("SELECT tanggal FROM harian ORDER BY tanggal DESC LIMIT 7")
+    if not rows:
+        return "Belum ada riwayat."
+    hari_ini = now.date().isoformat()
+    baris = ["Pilih tanggal:"]
+    for (iso,) in rows:
+        d = date.fromisoformat(iso)
+        cap = tgl_cantik(iso) + (", hari ini" if iso == hari_ini else "")
+        baris.append(f"/histori_{d.day}_{d.month}_{d.year % 100}  ({cap})")
+    return "\n".join(baris)
+
+def teks_histori(d: int, m: int, y: int) -> str:
+    try:
+        tgl = date(y, m, d).isoformat()
+    except ValueError:
+        return "Tanggal tidak valid. Contoh: /histori_1_12_26"
+    rows = q("SELECT lampu_detik, ac_detik FROM harian WHERE tanggal=?", (tgl,))
+    if not rows:
+        return f"Belum ada data untuk {tgl_cantik(tgl)}. Kirim /histori untuk melihat tanggal yang tersedia."
+    lampu_s, ac_s = rows[0]
+    if lampu_s == 0 and ac_s == 0:
+        return f"Riwayat {tgl_cantik(tgl)}\nTidak ada pemborosan tercatat."
+    return (f"Riwayat {tgl_cantik(tgl)}\n"
+            f"Lampu boros: {fmt_durasi(lampu_s)}\n"
+            f"AC boros: {fmt_durasi(ac_s)}\n"
+            f"Perkiraan terbuang: {fmt_rp(hitung_rupiah(lampu_s, ac_s))}")
+
 # bot telegram
 async def cmd_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text("Perintah:\n/info_orang - ada orang atau tidak\n/status - kondisi lengkap")
+    await update.message.reply_text(
+        "Perintah:\n/info_orang - ada orang atau tidak\n/status - kondisi lengkap\n/histori - riwayat harian")
 
 async def cmd_info_orang(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(teks_info_orang(sekarang()))
 
 async def cmd_status(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(teks_status(sekarang()))
+
+async def cmd_histori(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    await update.message.reply_text(teks_histori_list(sekarang()))
+
+async def cmd_histori_tgl(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    g = ctx.matches[0]
+    await update.message.reply_text(teks_histori(int(g.group(1)), int(g.group(2)), 2000 + int(g.group(3))))
 
 # api
 @asynccontextmanager
@@ -179,6 +222,8 @@ async def lifespan(app: FastAPI):
     bot_app.add_handler(CommandHandler("start", cmd_start, filters=izin))
     bot_app.add_handler(CommandHandler("info_orang", cmd_info_orang, filters=izin))
     bot_app.add_handler(CommandHandler("status", cmd_status, filters=izin))
+    bot_app.add_handler(CommandHandler("histori", cmd_histori, filters=izin))
+    bot_app.add_handler(MessageHandler(izin & filters.Regex(RE_HISTORI), cmd_histori_tgl))
     await bot_app.initialize()
     await bot_app.start()
     await bot_app.updater.start_polling(drop_pending_updates=True)
@@ -186,6 +231,7 @@ async def lifespan(app: FastAPI):
         await bot_app.bot.set_my_commands([
             BotCommand("info_orang", "Ada orang atau tidak"),
             BotCommand("status", "Kondisi lampu, AC, suhu"),
+            BotCommand("histori", "Riwayat harian"),
         ])
     except Exception as e:
         print("set_my_commands gagal:", e)
