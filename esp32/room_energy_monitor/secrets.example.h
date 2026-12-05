@@ -1,0 +1,5 @@
+#pragma once
+#define WIFI_SSID "ISI_NAMA_WIFI"
+#define WIFI_PASS "ISI_PASSWORD_WIFI"
+#define BOT_TOKEN "ISI_TOKEN_BOT_DARI_BOTFATHER"
+#define CHAT_ID   "ISI_CHAT_ID"
