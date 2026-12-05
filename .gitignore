@@ -1,0 +1,5 @@
+secrets.h
+.env
+data/*.db
+__pycache__/
+.venv/
