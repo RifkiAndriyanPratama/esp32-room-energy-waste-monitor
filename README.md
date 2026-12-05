@@ -14,3 +14,15 @@ Status: dalam pengerjaan.
 1. ESP32: sensor, deteksi pemborosan, notifikasi Telegram
 2. Backend Python: SQLite dan bot Telegram dengan riwayat
 3. Docker: pembungkus untuk menjalankan backend
+
+## Hardware
+- ESP32 Dev Module
+- DHT22 (D4), PIR HC-SR501 (D27), LDR digital module (D34)
+
+![Wiring diagram](docs/wiring.svg)
+
+## Setup
+1. Copy `esp32/room_energy_monitor/secrets.example.h` to `secrets.h` and fill in
+   your WiFi, bot token, and chat ID.
+2. Open `room_energy_monitor.ino` in Arduino IDE (board: ESP32 Dev Module) and upload.
+3. Calibrate the sensors: see [docs/calibration.md](docs/calibration.md).
