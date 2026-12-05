@@ -11,11 +11,18 @@ from zoneinfo import ZoneInfo
 from dotenv import load_dotenv
 from fastapi import FastAPI, Header, HTTPException
 from pydantic import BaseModel
+from telegram import BotCommand, Update
+from telegram.ext import Application, CommandHandler, ContextTypes, filters
 
 load_dotenv()
 
 API_KEY = os.getenv("API_KEY", "")
 DB_PATH = os.getenv("DB_PATH", str(Path(__file__).resolve().parents[2] / "data" / "energy_monitor.db"))
+TOKEN = os.getenv("BOT_TOKEN", "")
+ALLOWED = [int(x) for x in os.getenv("ALLOWED_CHAT_IDS", "").replace(" ", "").split(",") if x]
+WATT_LAMPU = float(os.getenv("WATT_LAMPU", "35"))
+WATT_AC = float(os.getenv("WATT_AC", "500"))
+TARIF = float(os.getenv("TARIF_KWH", "1500"))
 TIMEOUT_OFFLINE = 30   # detik tanpa data = alat dianggap tidak terhubung
 SIMPAN_TIAP = 30       # detik, jeda minimal simpan pembacaan jika kondisi tidak berubah
 WIB = ZoneInfo("Asia/Jakarta")
@@ -103,11 +110,90 @@ def proses_data(d: Data, now: datetime):
           commit=True)
         state.last_saved, state.last_tuple = now, tup
 
+# format dan hitung biaya
+def fmt_durasi(s: float) -> str:
+    s = int(round(s))
+    if s < 60:
+        return f"{s} dtk"
+    m, sisa = divmod(s, 60)
+    if m < 60:
+        return f"{m} mnt" + (f" {sisa} dtk" if sisa else "")
+    h, m = divmod(m, 60)
+    return f"{h} jam {m} mnt"
+
+def fmt_rp(x: float) -> str:
+    if x >= 1000:
+        return "Rp" + f"{x:,.0f}".replace(",", ".")
+    return "Rp" + f"{x:.2f}".replace(".", ",")
+
+def hitung_rupiah(lampu_s: float, ac_s: float) -> float:
+    kwh = (WATT_LAMPU * lampu_s + WATT_AC * ac_s) / 1000 / 3600
+    return kwh * TARIF
+
+# teks balasan
+def teks_info_orang(now: datetime) -> str:
+    if state.data is None or state.last_seen is None:
+        return "Belum ada data dari alat."
+    umur = (now - state.last_seen).total_seconds()
+    if umur > TIMEOUT_OFFLINE:
+        return f"Alat tidak terhubung. Data terakhir diterima {fmt_durasi(umur)} yang lalu."
+    detik = state.data.detik_sejak_gerakan + int(umur)
+    if state.data.orang:
+        return f"Ada orang di ruangan. Gerakan terakhir {fmt_durasi(detik)} lalu."
+    return f"Ruangan kosong. Tidak ada gerakan selama {fmt_durasi(detik)}."
+
+def teks_status(now: datetime) -> str:
+    if state.data is None or state.last_seen is None:
+        return "Belum ada data dari alat."
+    umur = (now - state.last_seen).total_seconds()
+    if umur > TIMEOUT_OFFLINE:
+        return f"Alat tidak terhubung. Data terakhir diterima {fmt_durasi(umur)} yang lalu."
+    d = state.data
+    h = q("SELECT lampu_detik, ac_detik FROM harian WHERE tanggal=?", (now.date().isoformat(),))
+    rp = hitung_rupiah(h[0][0], h[0][1]) if h else 0.0
+    suhu = f"{d.suhu:.1f} C" if d.suhu is not None else "tidak terbaca"
+    return (f"Lampu: {'ON' if d.lampu else 'OFF'}\nAC: {'ON' if d.ac else 'OFF'}\n"
+            f"Suhu: {suhu}\nOrang: {'ADA' if d.orang else 'KOSONG'}\n"
+            f"Terbuang hari ini: {fmt_rp(rp)}")
+
+# bot telegram
+async def cmd_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    await update.message.reply_text("Perintah:\n/info_orang - ada orang atau tidak\n/status - kondisi lengkap")
+
+async def cmd_info_orang(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    await update.message.reply_text(teks_info_orang(sekarang()))
+
+async def cmd_status(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    await update.message.reply_text(teks_status(sekarang()))
+
 # api
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    if not TOKEN:
+        raise RuntimeError("BOT_TOKEN kosong. Isi di file .env")
+    if not ALLOWED:
+        raise RuntimeError("ALLOWED_CHAT_IDS kosong. Isi minimal satu Chat ID di file .env")
     init_db()
+    izin = filters.Chat(chat_id=ALLOWED)       # hanya Chat ID terdaftar yang dilayani
+    bot_app = Application.builder().token(TOKEN).build()
+    bot_app.add_handler(CommandHandler("start", cmd_start, filters=izin))
+    bot_app.add_handler(CommandHandler("info_orang", cmd_info_orang, filters=izin))
+    bot_app.add_handler(CommandHandler("status", cmd_status, filters=izin))
+    await bot_app.initialize()
+    await bot_app.start()
+    await bot_app.updater.start_polling(drop_pending_updates=True)
+    try:
+        await bot_app.bot.set_my_commands([
+            BotCommand("info_orang", "Ada orang atau tidak"),
+            BotCommand("status", "Kondisi lampu, AC, suhu"),
+        ])
+    except Exception as e:
+        print("set_my_commands gagal:", e)
+    print("Bot aktif. Chat ID yang diizinkan:", ALLOWED)
     yield
+    await bot_app.updater.stop()
+    await bot_app.stop()
+    await bot_app.shutdown()
 
 app = FastAPI(title="ESP32 Room Energy Waste Monitor", lifespan=lifespan)
 
