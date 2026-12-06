@@ -17,7 +17,7 @@ Status: dalam pengerjaan.
 
 ## Hardware
 - ESP32 Dev Module
-- DHT22 (D4), PIR HC-SR501 (D27), LDR digital module (D34)
+- DHT22 (D4), PIR HC-SR501 (D27), LDR (D34)
 
 ![Wiring diagram](docs/wiring.svg)
 
