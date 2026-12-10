@@ -27,6 +27,7 @@ BATAS_ALERT = int(os.getenv("BATAS_ALERT_DETIK", "600"))   # detik boros berturu
 RETRY_KIRIM = 10       # detik, jeda mencoba lagi jika peringatan gagal terkirim
 TIMEOUT_OFFLINE = 30   # detik tanpa data = alat dianggap tidak terhubung
 SIMPAN_TIAP = 30       # detik, jeda minimal simpan pembacaan jika kondisi tidak berubah
+TIMEOUT_TELEGRAM = 15  # detik, batas waktu koneksi ke server Telegram
 WIB = ZoneInfo("Asia/Jakarta")
 BULAN = ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des"]
 # contoh perintah: /histori_1_12_26  (hari_bulan_tahun dua digit)
@@ -266,6 +267,10 @@ async def cmd_histori_tgl(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     g = ctx.matches[0]
     await update.message.reply_text(teks_histori(int(g.group(1)), int(g.group(2)), 2000 + int(g.group(3))))
 
+async def on_error(update: object, ctx: ContextTypes.DEFAULT_TYPE):
+    # ringkas: cukup nama errornya, tanpa traceback panjang
+    print("Error bot:", type(ctx.error).__name__)
+
 # api
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -276,7 +281,12 @@ async def lifespan(app: FastAPI):
         raise RuntimeError("ALLOWED_CHAT_IDS kosong. Isi minimal satu Chat ID di file .env")
     init_db()
     izin = filters.Chat(chat_id=ALLOWED)       # hanya Chat ID terdaftar yang dilayani
-    bot_app = Application.builder().token(TOKEN).build()
+    bot_app = (Application.builder().token(TOKEN)
+               .connect_timeout(TIMEOUT_TELEGRAM).read_timeout(TIMEOUT_TELEGRAM)
+               .write_timeout(TIMEOUT_TELEGRAM).pool_timeout(TIMEOUT_TELEGRAM)
+               .get_updates_connect_timeout(TIMEOUT_TELEGRAM)
+               .build())
+    bot_app.add_error_handler(on_error)
     bot_app.add_handler(CommandHandler("start", cmd_start, filters=izin))
     bot_app.add_handler(CommandHandler("info_orang", cmd_info_orang, filters=izin))
     bot_app.add_handler(CommandHandler("status", cmd_status, filters=izin))
@@ -292,7 +302,7 @@ async def lifespan(app: FastAPI):
             BotCommand("histori", "Riwayat harian"),
         ])
     except Exception as e:
-        print("set_my_commands gagal:", e)
+        print("set_my_commands gagal:", type(e).__name__)
     print("Bot aktif. Chat ID yang diizinkan:", ALLOWED)
     yield
     await bot_app.updater.stop()
@@ -318,4 +328,3 @@ async def data_terakhir():
 @app.get("/health")
 async def health():
     return {"status": "ok"}
-
