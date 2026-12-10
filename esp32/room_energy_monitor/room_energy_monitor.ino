@@ -1,10 +1,9 @@
 #include <DHT.h>
 
-#define PAKAI_TELEGRAM true   // false = peringatan hanya dicetak ke Serial
+#define KIRIM_KE_BACKEND true   // false = data hanya dicetak ke Serial
 
-#if PAKAI_TELEGRAM
+#if KIRIM_KE_BACKEND
   #include <WiFi.h>
-  #include <WiFiClientSecure.h>
   #include <HTTPClient.h>
   #include "secrets.h"
 #endif
@@ -20,9 +19,8 @@ const float SUHU_NORMAL = 30.0;
 const float TURUN_ON    = 3.0;
 const float TURUN_OFF   = 1.0;
 const bool  LDR_GELAP_HIGH = true;
-const uint32_t TIMEOUT_KOSONG = 10000UL;
-const uint32_t BATAS_ALERT    = 15000UL;
-const float WATT_LAMPU = 35, WATT_AC = 500, TARIF = 1500;
+const uint32_t TIMEOUT_KOSONG = 10000UL;   // 10 dtk tanpa gerakan = kosong
+const uint32_t JEDA_KIRIM     = 2000UL;    // kirim berkala tiap 2 dtk, dan langsung saat ada perubahan
 
 // Logika
 bool gelapTerdeteksi(int rawDigital) {
@@ -37,18 +35,14 @@ bool acAktif(float suhu, bool sebelumnya) {
   return sebelumnya;
 }
 
-double rupiahTerbuang(uint32_t lampuMs, uint32_t acMs) {
-  double kwh = ((double)WATT_LAMPU * lampuMs + (double)WATT_AC * acMs) / 1000.0 / 3600000.0;
-  return kwh * TARIF;
-}
-
 // variabel status
-uint32_t prevMs = 0, lastMotion = 0, lastDht = 0, lastPrint = 0, lastWifi = 0, lastCoba = 0;
-uint32_t lampuMs = 0, acMs = 0, borosMs = 0;
-bool lamp = false, ac = false, adaOrang = false, sudahKirim = false;
+uint32_t lastMotion = 0, lastDht = 0, lastPrint = 0, lastWifi = 0, lastKirim = 0;
+bool lamp = false, ac = false, adaOrang = false;
+bool lastLamp = false, lastAc = false, lastAda = true;
+int lastKode = 0;
 float suhu = NAN;
 
-#if PAKAI_TELEGRAM
+#if KIRIM_KE_BACKEND
 void pastikanWifi() {
   if (WiFi.status() == WL_CONNECTED) return;
   uint32_t now = millis();
@@ -58,34 +52,24 @@ void pastikanWifi() {
   WiFi.begin(WIFI_SSID, WIFI_PASS);
 }
 
-bool kirimKe(const String& chatId, const String& pesan) {
-  Serial.println("[TELEGRAM -> " + chatId + "] " + pesan);
-  if (WiFi.status() != WL_CONNECTED) {
-    Serial.println("[TELEGRAM] Gagal kirim: WiFi belum tersambung");
-    return false;
-  }
-  WiFiClientSecure client;
-  client.setInsecure();        
+// Kirim kondisi terkini ke backend. Mengembalikan kode HTTP (200 = berhasil), -1 jika WiFi putus.
+int kirimKeBackend(uint32_t sejakGerak) {
+  if (WiFi.status() != WL_CONNECTED) return -1;
+  String body = String("{\"suhu\":") + (isnan(suhu) ? String("null") : String(suhu, 1)) +
+                ",\"lampu\":" + (lamp ? "true" : "false") +
+                ",\"ac\":" + (ac ? "true" : "false") +
+                ",\"orang\":" + (adaOrang ? "true" : "false") +
+                ",\"detik_sejak_gerakan\":" + sejakGerak + "}";
   HTTPClient http;
-  http.setTimeout(4000);
-  http.begin(client, String("https://api.telegram.org/bot") + BOT_TOKEN + "/sendMessage");
+  http.setTimeout(2000);                    // jangan menahan program lama jika laptop tidak merespons
+  http.begin(SERVER_URL);
   http.addHeader("Content-Type", "application/json");
-  int httpCode = http.POST(String("{\"chat_id\":\"") + chatId + "\",\"text\":\"" + pesan + "\"}");
-  Serial.printf("[TELEGRAM] HTTP %d\n", httpCode);
+  http.addHeader("X-API-Key", API_KEY);
+  int kode = http.POST(body);
   http.end();
-  return httpCode == 200;
+  return kode;
 }
 #endif
-
-bool kirimPeringatan(const String& pesan) {
-#if PAKAI_TELEGRAM
-  pastikanWifi();
-  return kirimKe(CHAT_ID, pesan);
-#else
-  Serial.println("[SIMULASI TELEGRAM] " + pesan);
-  return true;
-#endif
-}
 
 void setup() {
   Serial.begin(115200);
@@ -93,7 +77,7 @@ void setup() {
   pinMode(PIN_LDR, INPUT);
   dht.begin();
 
-#if PAKAI_TELEGRAM
+#if KIRIM_KE_BACKEND
   WiFi.mode(WIFI_STA);
   WiFi.begin(WIFI_SSID, WIFI_PASS);
   lastWifi = millis();
@@ -108,16 +92,13 @@ void setup() {
                    : "\nWiFi belum tersambung, akan dicoba ulang otomatis");
 #endif
 
-  lastMotion = millis();
-  prevMs = millis();
+  lastMotion = millis();   // anggap ada orang saat alat baru dinyalakan
 }
 
 void loop() {
   uint32_t now = millis();
-  uint32_t dt = now - prevMs;
-  prevMs = now;
 
-#if PAKAI_TELEGRAM
+#if KIRIM_KE_BACKEND
   pastikanWifi();
 #endif
 
@@ -133,32 +114,23 @@ void loop() {
   bool gelap = gelapTerdeteksi(ldrRaw);
   lamp = !gelap;
   ac   = acAktif(suhu, ac);
-
   adaOrang = (now - lastMotion) < TIMEOUT_KOSONG;
-  bool boros = !adaOrang && (lamp || ac);
+  uint32_t sejak = (now - lastMotion) / 1000;
 
-  if (boros) {
-    if (lamp) lampuMs += dt;
-    if (ac)   acMs += dt;
-    borosMs += dt;
-
-    if (borosMs >= BATAS_ALERT && !sudahKirim && now - lastCoba >= 10000UL) {
-      lastCoba = now;// jika gagal, coba lagi 10 dtk kemudian
-      sudahKirim = kirimPeringatan(String("Peringatan: ruangan kosong, ") + (lamp ? "lampu " : "") +
-                      (ac ? "AC " : "") + "menyala " + (borosMs / 1000) +
-                      " detik. Perkiraan terbuang Rp" + String(rupiahTerbuang(lampuMs, acMs), 2));
-    }
-  } else {
-    borosMs = 0;
-    sudahKirim = false;
+  bool berubah = (lamp != lastLamp) || (ac != lastAc) || (adaOrang != lastAda);
+  if (berubah || now - lastKirim >= JEDA_KIRIM) {
+    lastKirim = now;
+    lastLamp = lamp; lastAc = ac; lastAda = adaOrang;
+#if KIRIM_KE_BACKEND
+    lastKode = kirimKeBackend(sejak);
+#endif
   }
 
   if (now - lastPrint >= 1000) {
     lastPrint = now;
-    Serial.printf("LDR_DO=%d gelap=%d suhu=%.1f lampu=%s AC=%s orang=%s boros=%lus Rp=%.2f\n",
+    Serial.printf("LDR_DO=%d gelap=%d suhu=%.1f lampu=%s AC=%s orang=%s (gerakan %lus lalu) kirim=HTTP %d\n",
                   ldrRaw, gelap, suhu, lamp ? "ON" : "OFF", ac ? "ON" : "OFF",
-                  adaOrang ? "ADA" : "KOSONG", (unsigned long)(borosMs / 1000),
-                  rupiahTerbuang(lampuMs, acMs));
+                  adaOrang ? "ADA" : "KOSONG", (unsigned long)sejak, lastKode);
   }
   delay(20);
 }
