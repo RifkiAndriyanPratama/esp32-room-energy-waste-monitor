@@ -250,6 +250,10 @@ def teks_histori(d: int, m: int, y: int) -> str:
             f"Perkiraan terbuang: {fmt_rp(hitung_rupiah(lampu_s, ac_s))}")
 
 # bot telegram
+async def cmd_id(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    if update.message and update.effective_chat:
+        await update.message.reply_text(f"Chat ID: {update.effective_chat.id}")
+
 async def cmd_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
         "Perintah:\n/info_orang - ada orang atau tidak\n/status - kondisi lengkap\n/histori - riwayat harian")
@@ -287,6 +291,7 @@ async def lifespan(app: FastAPI):
                .get_updates_connect_timeout(TIMEOUT_TELEGRAM)
                .build())
     bot_app.add_error_handler(on_error)
+    bot_app.add_handler(CommandHandler("id", cmd_id))  # tanpa filters=izin agar bisa dipakai di grup baru
     bot_app.add_handler(CommandHandler("start", cmd_start, filters=izin))
     bot_app.add_handler(CommandHandler("info_orang", cmd_info_orang, filters=izin))
     bot_app.add_handler(CommandHandler("status", cmd_status, filters=izin))
