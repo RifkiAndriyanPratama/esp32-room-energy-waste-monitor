@@ -23,6 +23,8 @@ ALLOWED = [int(x) for x in os.getenv("ALLOWED_CHAT_IDS", "").replace(" ", "").sp
 WATT_LAMPU = float(os.getenv("WATT_LAMPU", "10"))
 WATT_AC = float(os.getenv("WATT_AC", "500"))
 TARIF = float(os.getenv("TARIF_KWH", "1500"))
+BATAS_ALERT = int(os.getenv("BATAS_ALERT_DETIK", "600"))   # detik boros berturut-turut sebelum peringatan
+RETRY_KIRIM = 10       # detik, jeda mencoba lagi jika peringatan gagal terkirim
 TIMEOUT_OFFLINE = 30   # detik tanpa data = alat dianggap tidak terhubung
 SIMPAN_TIAP = 30       # detik, jeda minimal simpan pembacaan jika kondisi tidak berubah
 WIB = ZoneInfo("Asia/Jakarta")
@@ -46,8 +48,16 @@ def init_db():
         CREATE TABLE IF NOT EXISTS harian(
             tanggal TEXT PRIMARY KEY,
             lampu_detik REAL DEFAULT 0,   -- lama lampu menyala saat ruangan kosong
-            ac_detik REAL DEFAULT 0);     -- lama AC menyala saat ruangan kosong
+            ac_detik REAL DEFAULT 0,      -- lama AC menyala saat ruangan kosong
+            jumlah_peringatan INTEGER DEFAULT 0);
+        CREATE TABLE IF NOT EXISTS peringatan(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            waktu TEXT NOT NULL, jenis TEXT, durasi_detik INTEGER, rupiah REAL);
     """)
+    # migrasi: database dari langkah sebelumnya belum punya kolom jumlah_peringatan
+    kolom = [r[1] for r in _db.execute("PRAGMA table_info(harian)")]
+    if "jumlah_peringatan" not in kolom:
+        _db.execute("ALTER TABLE harian ADD COLUMN jumlah_peringatan INTEGER DEFAULT 0")
     _db.commit()
 
 def q(sql, args=(), commit=False):
@@ -72,46 +82,15 @@ class State:
     last_saved: Optional[datetime] = None
     last_tuple: Optional[tuple] = None
     tanggal_dibuat: str = ""
+    boros_detik: float = 0.0
+    sudah_kirim: bool = False
+    last_coba: Optional[datetime] = None
 
 state = State()
+bot_app: Optional[Application] = None
 
 def sekarang() -> datetime:
     return datetime.now(WIB)
-
-# logika
-def proses_data(d: Data, now: datetime):
-    tgl = now.date().isoformat()
-    if state.tanggal_dibuat != tgl:           # pastikan hari ini punya baris di tabel harian
-        q("INSERT OR IGNORE INTO harian(tanggal) VALUES(?)", (tgl,), commit=True)
-        state.tanggal_dibuat = tgl
-
-    # Selang waktu sejak data lalu. Jika terlalu lama (alat sempat mati), tidak dihitung.
-    dt = 0.0
-    if state.last_seen is not None:
-        gap = (now - state.last_seen).total_seconds()
-        if 0 < gap <= TIMEOUT_OFFLINE:
-            dt = gap
-    prev = state.data
-    state.data, state.last_seen = d, now
-
-    # Selang itu dihitung dengan kondisi data sebelumnya, dan hanya saat ruangan kosong
-    if prev is not None and dt > 0 and not prev.orang:
-        lampu_s = dt if prev.lampu else 0.0
-        ac_s = dt if prev.ac else 0.0
-        if lampu_s or ac_s:
-            q("""INSERT INTO harian(tanggal, lampu_detik, ac_detik) VALUES(?,?,?)
-                 ON CONFLICT(tanggal) DO UPDATE SET
-                 lampu_detik = lampu_detik + excluded.lampu_detik,
-                 ac_detik = ac_detik + excluded.ac_detik""", (tgl, lampu_s, ac_s), commit=True)
-
-    # Simpan pembacaan jika kondisi berubah, atau sudah SIMPAN_TIAP detik sejak simpan terakhir
-    tup = (d.lampu, d.ac, d.orang)
-    if (tup != state.last_tuple or state.last_saved is None
-            or (now - state.last_saved).total_seconds() >= SIMPAN_TIAP):
-        q("INSERT INTO pembacaan(waktu, suhu, lampu, ac, orang) VALUES(?,?,?,?,?)",
-          (now.strftime("%Y-%m-%d %H:%M:%S"), d.suhu, int(d.lampu), int(d.ac), int(d.orang)),
-          commit=True)
-        state.last_saved, state.last_tuple = now, tup
 
 # format dan hitung biaya
 def fmt_durasi(s: float) -> str:
@@ -136,6 +115,82 @@ def hitung_rupiah(lampu_s: float, ac_s: float) -> float:
 def tgl_cantik(iso: str) -> str:
     d = date.fromisoformat(iso)
     return f"{d.day} {BULAN[d.month - 1]} {d.year}"
+
+# peringatan ke telegram
+async def kirim_semua(teks: str) -> bool:
+    if bot_app is None:
+        print("[TELEGRAM belum aktif]", teks)
+        return False
+    berhasil = False
+    for cid in ALLOWED:
+        try:
+            await bot_app.bot.send_message(cid, teks)
+            berhasil = True
+        except Exception as e:      # satu penerima gagal tidak boleh menghentikan yang lain
+            print("Gagal kirim ke", cid, type(e).__name__)
+    return berhasil
+
+async def kirim_peringatan(d: Data, durasi: float, now: datetime) -> bool:
+    tgl = now.date().isoformat()
+    jenis = " + ".join(n for n, aktif in (("lampu", d.lampu), ("AC", d.ac)) if aktif)
+    h = q("SELECT lampu_detik, ac_detik FROM harian WHERE tanggal=?", (tgl,))
+    rp = hitung_rupiah(h[0][0], h[0][1]) if h else 0.0
+    teks = (f"Peringatan pemborosan\nRuangan kosong, {jenis} menyala {fmt_durasi(durasi)}.\n"
+            f"Perkiraan terbuang hari ini: {fmt_rp(rp)}")
+    berhasil = await kirim_semua(teks)
+    if berhasil:                    # dicatat hanya jika benar-benar terkirim
+        q("INSERT INTO peringatan(waktu, jenis, durasi_detik, rupiah) VALUES(?,?,?,?)",
+          (now.strftime("%Y-%m-%d %H:%M:%S"), jenis, int(durasi), rp), commit=True)
+        q("UPDATE harian SET jumlah_peringatan = jumlah_peringatan + 1 WHERE tanggal=?", (tgl,), commit=True)
+    return berhasil
+
+# logika
+async def proses_data(d: Data, now: datetime):
+    tgl = now.date().isoformat()
+    if state.tanggal_dibuat != tgl:           # pastikan hari ini punya baris di tabel harian
+        q("INSERT OR IGNORE INTO harian(tanggal) VALUES(?)", (tgl,), commit=True)
+        state.tanggal_dibuat = tgl
+
+    # Selang waktu sejak data lalu. Jika terlalu lama (alat sempat mati), tidak dihitung.
+    dt = 0.0
+    if state.last_seen is not None:
+        gap = (now - state.last_seen).total_seconds()
+        if 0 < gap <= TIMEOUT_OFFLINE:
+            dt = gap
+    prev = state.data
+    state.data, state.last_seen = d, now
+
+    # Selang itu dihitung dengan kondisi data sebelumnya, dan hanya saat ruangan kosong
+    if prev is not None and dt > 0 and not prev.orang:
+        lampu_s = dt if prev.lampu else 0.0
+        ac_s = dt if prev.ac else 0.0
+        if lampu_s or ac_s:
+            q("""INSERT INTO harian(tanggal, lampu_detik, ac_detik) VALUES(?,?,?)
+                 ON CONFLICT(tanggal) DO UPDATE SET
+                 lampu_detik = lampu_detik + excluded.lampu_detik,
+                 ac_detik = ac_detik + excluded.ac_detik""", (tgl, lampu_s, ac_s), commit=True)
+
+    # Peringatan: sekali per kejadian boros, dicoba ulang tiap RETRY_KIRIM detik jika gagal terkirim
+    boros = (not d.orang) and (d.lampu or d.ac)
+    if boros:
+        state.boros_detik += dt
+        boleh_coba = (state.last_coba is None
+                      or (now - state.last_coba).total_seconds() >= RETRY_KIRIM)
+        if state.boros_detik >= BATAS_ALERT and not state.sudah_kirim and boleh_coba:
+            state.last_coba = now
+            state.sudah_kirim = await kirim_peringatan(d, state.boros_detik, now)
+    else:
+        state.boros_detik = 0.0
+        state.sudah_kirim = False
+
+    # Simpan pembacaan jika kondisi berubah, atau sudah SIMPAN_TIAP detik sejak simpan terakhir
+    tup = (d.lampu, d.ac, d.orang)
+    if (tup != state.last_tuple or state.last_saved is None
+            or (now - state.last_saved).total_seconds() >= SIMPAN_TIAP):
+        q("INSERT INTO pembacaan(waktu, suhu, lampu, ac, orang) VALUES(?,?,?,?,?)",
+          (now.strftime("%Y-%m-%d %H:%M:%S"), d.suhu, int(d.lampu), int(d.ac), int(d.orang)),
+          commit=True)
+        state.last_saved, state.last_tuple = now, tup
 
 # teks balasan
 def teks_info_orang(now: datetime) -> str:
@@ -180,15 +235,17 @@ def teks_histori(d: int, m: int, y: int) -> str:
         tgl = date(y, m, d).isoformat()
     except ValueError:
         return "Tanggal tidak valid. Contoh: /histori_1_12_26"
-    rows = q("SELECT lampu_detik, ac_detik FROM harian WHERE tanggal=?", (tgl,))
+    rows = q("SELECT lampu_detik, ac_detik, jumlah_peringatan FROM harian WHERE tanggal=?", (tgl,))
     if not rows:
         return f"Belum ada data untuk {tgl_cantik(tgl)}. Kirim /histori untuk melihat tanggal yang tersedia."
-    lampu_s, ac_s = rows[0]
-    if lampu_s == 0 and ac_s == 0:
+    lampu_s, ac_s, n = rows[0]
+    if lampu_s == 0 and ac_s == 0 and not n:
         return f"Riwayat {tgl_cantik(tgl)}\nTidak ada pemborosan tercatat."
+    jam = [w[0][11:16] for w in q("SELECT waktu FROM peringatan WHERE waktu LIKE ? ORDER BY waktu", (tgl + "%",))]
     return (f"Riwayat {tgl_cantik(tgl)}\n"
             f"Lampu boros: {fmt_durasi(lampu_s)}\n"
             f"AC boros: {fmt_durasi(ac_s)}\n"
+            f"Peringatan: {n}x" + (f" ({', '.join(jam)})" if jam else "") + "\n"
             f"Perkiraan terbuang: {fmt_rp(hitung_rupiah(lampu_s, ac_s))}")
 
 # bot telegram
@@ -212,6 +269,7 @@ async def cmd_histori_tgl(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
 # api
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    global bot_app
     if not TOKEN:
         raise RuntimeError("BOT_TOKEN kosong. Isi di file .env")
     if not ALLOWED:
@@ -247,7 +305,7 @@ app = FastAPI(title="ESP32 Room Energy Waste Monitor", lifespan=lifespan)
 async def terima_data(d: Data, x_api_key: str = Header(default="")):
     if API_KEY and x_api_key != API_KEY:
         raise HTTPException(status_code=401, detail="API key salah")
-    proses_data(d, sekarang())
+    await proses_data(d, sekarang())
     return {"ok": True}
 
 @app.get("/latest")
@@ -260,3 +318,4 @@ async def data_terakhir():
 @app.get("/health")
 async def health():
     return {"status": "ok"}
+
