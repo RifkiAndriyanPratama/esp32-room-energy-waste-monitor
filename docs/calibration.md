@@ -35,7 +35,7 @@ Deteksi AC membandingkan suhu DHT22 dengan suhu normal ruangan saat AC mati.
 
 | Kondisi | Suhu stabil (°C) |
 |---|---|
-| AC mati | 28 |
+| AC mati | 30 |
 | AC menyala | 24 |
 
 Penentuan nilai:
@@ -63,16 +63,16 @@ Isi dari label perangkat dan tagihan listrik, bukan dari tebakan.
 
 | Parameter | Sumber | Nilai |
 |---|---|---|
-| `WATT_LAMPU` | Label daya lampu | |
-| `WATT_AC` | Label daya AC (watt) | |
-| `TARIF` | Tagihan listrik (Rp per kWh) | |
+| `WATT_LAMPU` | Label daya lampu | 35 |
+| `WATT_AC` | Label daya AC (watt) | 500 |
+| `TARIF` | Tagihan listrik (Rp per kWh) | 1500 |
 
 Catatan: kompresor AC menyala dan mati bergantian, sehingga daya rata-rata biasanya lebih rendah daripada label. Hasil rupiah adalah perkiraan.
 
 ## 5. Waktu peringatan
 
-| Parameter | Uji | Pemakaian nyata |
-|---|---|---|
+| Parameter | Uji |
+|---|---|
 | `TIMEOUT_KOSONG` | 10000 | 300000 |
 | `BATAS_ALERT` | 15000 | 600000 |
 
@@ -82,5 +82,5 @@ Catatan: kompresor AC menyala dan mati bergantian, sehingga daya rata-rata biasa
 |---|---|---|
 | Sorot LDR, tidak bergerak | `lampu=ON`, setelah `BATAS_ALERT` ada peringatan | v |
 | Lambaikan tangan | `orang=ADA`, hitungan boros kembali 0 | v |
-| Dekatkan es batu (dalam plastik) ke DHT22 | `AC=ON` | |
-| Putus WiFi saat peringatan | Peringatan dikirim setelah WiFi pulih | |
+| Dekatkan es batu (dalam plastik) ke DHT22 | `AC=ON` | v |
+| Putus WiFi saat peringatan | Peringatan dikirim setelah WiFi pulih | v |
