@@ -1,13 +1,19 @@
+import asyncio
+import io
 import os
 import sqlite3
 import threading
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Optional
 from zoneinfo import ZoneInfo
 
+import matplotlib
+matplotlib.use("Agg")          # tanpa jendela, hanya menghasilkan gambar
+import matplotlib.dates as mdates
+import matplotlib.pyplot as plt
 from dotenv import load_dotenv
 from fastapi import FastAPI, Header, HTTPException
 from pydantic import BaseModel
@@ -32,6 +38,7 @@ WIB = ZoneInfo("Asia/Jakarta")
 BULAN = ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des"]
 # contoh perintah: /histori_1_12_26  (hari_bulan_tahun dua digit)
 RE_HISTORI = r"^/histori_(\d{1,2})_(\d{1,2})_(\d{2})(@\w+)?$"
+RE_GRAFIK = r"^/grafik_(\d{1,2})_(\d{1,2})_(\d{2})(@\w+)?$"
 
 # database
 _lock = threading.Lock()
@@ -247,16 +254,99 @@ def teks_histori(d: int, m: int, y: int) -> str:
             f"Lampu boros: {fmt_durasi(lampu_s)}\n"
             f"AC boros: {fmt_durasi(ac_s)}\n"
             f"Peringatan: {n}x" + (f" ({', '.join(jam)})" if jam else "") + "\n"
-            f"Perkiraan terbuang: {fmt_rp(hitung_rupiah(lampu_s, ac_s))}")
+            f"Perkiraan terbuang: {fmt_rp(hitung_rupiah(lampu_s, ac_s))}\n"
+            f"Grafik: /grafik_{d}_{m}_{y % 100}")
+
+# grafik
+_plot_lock = threading.Lock()      # pyplot tidak aman dipakai bersamaan dari beberapa thread
+WARNA = {"orang": "#1D9E75", "lampu": "#EF9F27", "ac": "#378ADD", "boros": "#E24B4A"}
+
+def _gambar(fig) -> io.BytesIO:
+    buf = io.BytesIO()
+    fig.savefig(buf, format="png", dpi=110)
+    plt.close(fig)
+    buf.seek(0)
+    return buf
+
+def grafik_harian(tgl: str) -> Optional[io.BytesIO]:
+    """Suhu sepanjang hari, ditambah jalur kondisi: ada orang, lampu, AC, dan waktu boros."""
+    rows = q("SELECT waktu, suhu, lampu, ac, orang FROM pembacaan WHERE waktu LIKE ? ORDER BY waktu", (tgl + "%",))
+    if not rows:
+        return None
+    mulai = [datetime.strptime(r[0], "%Y-%m-%d %H:%M:%S") for r in rows]
+    akhir = []
+    for i, w in enumerate(mulai):
+        batas = w + timedelta(seconds=60)      # jeda lebih dari ini dianggap alat sempat mati
+        berikut = mulai[i + 1] if i + 1 < len(mulai) else w + timedelta(seconds=SIMPAN_TIAP)
+        akhir.append(min(berikut, batas))
+
+    def rentang(syarat):
+        return [(mdates.date2num(m), mdates.date2num(a) - mdates.date2num(m))
+                for m, a, r in zip(mulai, akhir, rows) if syarat(r)]
+
+    jalur = [("Boros", "boros", lambda r: (not r[4]) and (r[2] or r[3])),
+             ("AC", "ac", lambda r: r[3]),
+             ("Lampu", "lampu", lambda r: r[2]),
+             ("Ada orang", "orang", lambda r: r[4])]
+    fig, (a1, a2) = plt.subplots(2, 1, figsize=(9, 5.2), sharex=True, gridspec_kw={"height_ratios": [3, 2]})
+    suhu = [(m, r[1]) for m, r in zip(mulai, rows) if r[1] is not None]
+    if suhu:
+        a1.plot([x[0] for x in suhu], [x[1] for x in suhu], color="#D85A30", linewidth=1.6)
+    else:
+        a1.text(0.5, 0.5, "Tidak ada data suhu", ha="center", va="center", transform=a1.transAxes)
+    a1.set_ylabel("Suhu (C)")
+    a1.grid(alpha=0.3)
+    a1.set_title(f"Riwayat {tgl_cantik(tgl)}")
+    for i, (label, kunci, syarat) in enumerate(jalur):
+        a2.broken_barh(rentang(syarat), (i * 10 + 1, 8), facecolors=WARNA[kunci])
+    a2.set_yticks([i * 10 + 5 for i in range(len(jalur))])
+    a2.set_yticklabels([j[0] for j in jalur])
+    a2.set_ylim(0, len(jalur) * 10)
+    a2.xaxis_date()
+    a2.xaxis.set_major_formatter(mdates.DateFormatter("%H:%M"))
+    a2.set_xlabel("Waktu (WIB)")
+    fig.tight_layout()
+    return _gambar(fig)
+
+def grafik_minggu() -> Optional[io.BytesIO]:
+    """Perkiraan rupiah terbuang per hari selama 7 hari terakhir (lampu dan AC bertumpuk)."""
+    rows = q("SELECT tanggal, lampu_detik, ac_detik FROM harian ORDER BY tanggal DESC LIMIT 7")
+    if not rows:
+        return None
+    rows = rows[::-1]
+    label = []
+    for r in rows:
+        d = date.fromisoformat(r[0])
+        label.append(f"{d.day} {BULAN[d.month - 1]}")
+    rp_lampu = [hitung_rupiah(r[1], 0) for r in rows]
+    rp_ac = [hitung_rupiah(0, r[2]) for r in rows]
+    fig, ax = plt.subplots(figsize=(8, 4.5))
+    ax.bar(label, rp_lampu, color=WARNA["lampu"], label="Lampu")
+    ax.bar(label, rp_ac, bottom=rp_lampu, color=WARNA["ac"], label="AC")
+    for i, (l, a) in enumerate(zip(rp_lampu, rp_ac)):
+        ax.text(i, l + a, fmt_rp(l + a), ha="center", va="bottom", fontsize=8)
+    ax.set_ylabel("Perkiraan terbuang (Rp)")
+    ax.set_title("Listrik terbuang, 7 hari terakhir")
+    ax.legend()
+    ax.grid(axis="y", alpha=0.3)
+    ax.margins(y=0.15)
+    fig.tight_layout()
+    return _gambar(fig)
+
+async def kirim_grafik(update: Update, fungsi, *args):
+    def kerja():
+        with _plot_lock:
+            return fungsi(*args)
+    buf = await asyncio.to_thread(kerja)       # menggambar tidak boleh menahan penerimaan data ESP32
+    if buf is None:
+        await update.message.reply_text("Belum ada data untuk grafik ini. Kirim /histori untuk melihat tanggal yang tersedia.")
+        return
+    await update.message.reply_photo(photo=buf, write_timeout=30)
 
 # bot telegram
-async def cmd_id(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
-    if update.message and update.effective_chat:
-        await update.message.reply_text(f"Chat ID: {update.effective_chat.id}")
-
 async def cmd_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
-        "Perintah:\n/info_orang - ada orang atau tidak\n/status - kondisi lengkap\n/histori - riwayat harian")
+        "Perintah:\n/info_orang - ada orang atau tidak\n/status - kondisi lengkap\n/histori - riwayat harian\n/grafik - grafik hari ini\n/minggu - grafik 7 hari\n/id - Chat ID chat ini")
 
 async def cmd_info_orang(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(teks_info_orang(sekarang()))
@@ -270,6 +360,25 @@ async def cmd_histori(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
 async def cmd_histori_tgl(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     g = ctx.matches[0]
     await update.message.reply_text(teks_histori(int(g.group(1)), int(g.group(2)), 2000 + int(g.group(3))))
+
+async def cmd_grafik(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    await kirim_grafik(update, grafik_harian, sekarang().date().isoformat())
+
+async def cmd_minggu(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    await kirim_grafik(update, grafik_minggu)
+
+async def cmd_grafik_tgl(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    g = ctx.matches[0]
+    try:
+        tgl = date(2000 + int(g.group(3)), int(g.group(2)), int(g.group(1))).isoformat()
+    except ValueError:
+        await update.message.reply_text("Tanggal tidak valid. Contoh: /grafik_1_12_26")
+        return
+    await kirim_grafik(update, grafik_harian, tgl)
+
+async def cmd_id(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    # hanya menampilkan ID chat tempat perintah dipanggil (berguna untuk mencari ID grup)
+    await update.message.reply_text(f"Chat ID: {update.effective_chat.id}")
 
 async def on_error(update: object, ctx: ContextTypes.DEFAULT_TYPE):
     # ringkas: cukup nama errornya, tanpa traceback panjang
@@ -291,12 +400,15 @@ async def lifespan(app: FastAPI):
                .get_updates_connect_timeout(TIMEOUT_TELEGRAM)
                .build())
     bot_app.add_error_handler(on_error)
-    bot_app.add_handler(CommandHandler("id", cmd_id))  # tanpa filters=izin agar bisa dipakai di grup baru
+    bot_app.add_handler(CommandHandler("id", cmd_id))     # tanpa filter: bisa dipakai di grup yang belum terdaftar
     bot_app.add_handler(CommandHandler("start", cmd_start, filters=izin))
     bot_app.add_handler(CommandHandler("info_orang", cmd_info_orang, filters=izin))
     bot_app.add_handler(CommandHandler("status", cmd_status, filters=izin))
     bot_app.add_handler(CommandHandler("histori", cmd_histori, filters=izin))
     bot_app.add_handler(MessageHandler(izin & filters.Regex(RE_HISTORI), cmd_histori_tgl))
+    bot_app.add_handler(CommandHandler("grafik", cmd_grafik, filters=izin))
+    bot_app.add_handler(CommandHandler("minggu", cmd_minggu, filters=izin))
+    bot_app.add_handler(MessageHandler(izin & filters.Regex(RE_GRAFIK), cmd_grafik_tgl))
     await bot_app.initialize()
     await bot_app.start()
     await bot_app.updater.start_polling(drop_pending_updates=True)
@@ -305,6 +417,8 @@ async def lifespan(app: FastAPI):
             BotCommand("info_orang", "Ada orang atau tidak"),
             BotCommand("status", "Kondisi lampu, AC, suhu"),
             BotCommand("histori", "Riwayat harian"),
+            BotCommand("grafik", "Grafik hari ini"),
+            BotCommand("minggu", "Grafik 7 hari terakhir"),
         ])
     except Exception as e:
         print("set_my_commands gagal:", type(e).__name__)
