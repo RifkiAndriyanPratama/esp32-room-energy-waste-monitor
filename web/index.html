@@ -340,7 +340,7 @@ roomGroup.add(shelfGroup);
 
 // Poster, jam dinding, tanaman
 const POSTER_URL = "poster/poster.jpeg";
-const POSTER_TINGGI = 1.15;               
+const POSTER_TINGGI = 1.15;                // tinggi poster di dinding (satuan 3D)
 
 // fallback render poster gagal
 const posterMat = new THREE.MeshBasicMaterial({ map: canvasTex(204, 276, (g, w, h) => {
@@ -596,12 +596,23 @@ let zoomMode = null;
 let animGoalPos = null;
 let animGoalTarget = null;
 
+function jarakPoster() {
+  const tanV = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
+  const tinggi = poster.scale.y, lebar = poster.scale.x;
+  // muat tinggi dan lebar poster di layar, plus sedikit ruang di tepi
+  return Math.max(tinggi / 2 / tanV, lebar / 2 / (tanV * camera.aspect)) * 1.3;
+}
+
 function setZoomTarget(mode) {
   zoomMode = mode;
   $("btnKembali").hidden = !mode;
-  const fokus = mode === "laptop" ? [screenMesh, 0.68] : mode === "ac" ? [acScreenMesh, 1.35] : null;
+  const fokus = mode === "laptop" ? [screenMesh, 0.68]
+              : mode === "ac" ? [acScreenMesh, 1.35]
+              : mode === "poster" ? [poster, jarakPoster()]
+              : null;
   if (fokus) {
-    $("hudTip").textContent = (mode === "laptop" ? "Zoom Laptop (Serial/Log)" : "Zoom Unit AC & Display Suhu") + " · Drag/scroll bebas atau klik 'Kembali ke Kamar'";
+    const namaZoom = { laptop: "Zoom Laptop (Serial/Log)", ac: "Zoom Unit AC & Display Suhu", poster: "Zoom Poster" };
+    $("hudTip").textContent = namaZoom[mode] + " · Drag/scroll bebas atau klik 'Kembali ke Kamar'";
     const targetPos = new THREE.Vector3();
     fokus[0].updateWorldMatrix(true, false);
     fokus[0].getWorldPosition(targetPos);
@@ -611,7 +622,7 @@ function setZoomTarget(mode) {
     animGoalTarget = targetPos;
     animGoalPos = targetPos.clone().addScaledVector(normal, fokus[1]);
   } else {
-    $("hudTip").textContent = "Drag: putar · Scroll: zoom · Klik AC (lihat suhu) atau klik laptop (lihat serial/log)";
+    $("hudTip").textContent = "Drag: putar · Scroll: zoom · Klik AC, laptop, atau poster untuk zoom";
     animGoalPos = camDefaultPos.clone();
     animGoalTarget = camDefaultTarget.clone();
   }
@@ -629,6 +640,7 @@ function deteksiKlikObjek(e) {
   raycaster.setFromCamera(pointer, camera);
   if (raycaster.intersectObjects(laptopGroup.children, true).length > 0) return "laptop";
   if (raycaster.intersectObjects(acGroup.children, true).length > 0) return "ac";
+  if (raycaster.intersectObject(poster).length > 0) return "poster";
   return null;
 }
 canvas.addEventListener("pointerdown", (e) => { downPos = { x: e.clientX, y: e.clientY }; });
