@@ -1,8 +1,10 @@
 import asyncio
 import io
 import os
+import secrets
 import sqlite3
 import threading
+from collections import deque
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
@@ -15,7 +17,9 @@ matplotlib.use("Agg")          # tanpa jendela, hanya menghasilkan gambar
 import matplotlib.dates as mdates
 import matplotlib.pyplot as plt
 from dotenv import load_dotenv
-from fastapi import FastAPI, Header, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi.responses import RedirectResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from telegram import BotCommand, Update
 from telegram.ext import Application, CommandHandler, ContextTypes, MessageHandler, filters
@@ -25,6 +29,8 @@ load_dotenv()
 API_KEY = os.getenv("API_KEY", "")
 DB_PATH = os.getenv("DB_PATH", str(Path(__file__).resolve().parents[2] / "data" / "energy_monitor.db"))
 TOKEN = os.getenv("BOT_TOKEN", "")
+VIEW_TOKEN = os.getenv("VIEW_TOKEN", "")       # token untuk membuka halaman web (dikirim lewat header)
+WEB_DIR = Path(os.getenv("WEB_DIR", str(Path(__file__).resolve().parents[2] / "web")))
 ALLOWED = [int(x) for x in os.getenv("ALLOWED_CHAT_IDS", "").replace(" ", "").split(",") if x]
 WATT_LAMPU = float(os.getenv("WATT_LAMPU", "10"))
 WATT_AC = float(os.getenv("WATT_AC", "500"))
@@ -96,9 +102,13 @@ class State:
 
 state = State()
 bot_app: Optional[Application] = None
+LOG: deque = deque(maxlen=100)     # 100 baris terakhir, ditampilkan di halaman web seperti serial monitor
 
 def sekarang() -> datetime:
     return datetime.now(WIB)
+
+def catat(teks: str, level: str = "info"):
+    LOG.append({"waktu": sekarang().strftime("%H:%M:%S"), "level": level, "teks": teks})
 
 # format dan hitung biaya
 def fmt_durasi(s: float) -> str:
@@ -147,6 +157,7 @@ async def kirim_peringatan(d: Data, durasi: float, now: datetime) -> bool:
             f"Perkiraan terbuang hari ini: {fmt_rp(rp)}")
     berhasil = await kirim_semua(teks)
     if berhasil:                    # dicatat hanya jika benar-benar terkirim
+        catat(f"PERINGATAN terkirim: {jenis} menyala {fmt_durasi(durasi)}", "bahaya")
         q("INSERT INTO peringatan(waktu, jenis, durasi_detik, rupiah) VALUES(?,?,?,?)",
           (now.strftime("%Y-%m-%d %H:%M:%S"), jenis, int(durasi), rp), commit=True)
         q("UPDATE harian SET jumlah_peringatan = jumlah_peringatan + 1 WHERE tanggal=?", (tgl,), commit=True)
@@ -161,10 +172,14 @@ async def proses_data(d: Data, now: datetime):
 
     # Selang waktu sejak data lalu. Jika terlalu lama (alat sempat mati), tidak dihitung.
     dt = 0.0
-    if state.last_seen is not None:
+    if state.last_seen is None:
+        catat("Data pertama dari alat diterima")
+    else:
         gap = (now - state.last_seen).total_seconds()
         if 0 < gap <= TIMEOUT_OFFLINE:
             dt = gap
+        elif gap > TIMEOUT_OFFLINE:
+            catat(f"Alat tersambung kembali setelah {fmt_durasi(gap)}", "peringatan")
     prev = state.data
     state.data, state.last_seen = d, now
 
@@ -199,6 +214,10 @@ async def proses_data(d: Data, now: datetime):
           (now.strftime("%Y-%m-%d %H:%M:%S"), d.suhu, int(d.lampu), int(d.ac), int(d.orang)),
           commit=True)
         state.last_saved, state.last_tuple = now, tup
+
+    suhu_txt = f"{d.suhu:.1f}" if d.suhu is not None else "nan"
+    catat(f"suhu={suhu_txt} lampu={'ON' if d.lampu else 'OFF'} AC={'ON' if d.ac else 'OFF'} "
+          f"orang={'ADA' if d.orang else 'KOSONG'} boros={int(state.boros_detik)}s")
 
 # teks balasan
 def teks_info_orang(now: datetime) -> str:
@@ -437,7 +456,43 @@ async def terima_data(d: Data, x_api_key: str = Header(default="")):
     await proses_data(d, sekarang())
     return {"ok": True}
 
-@app.get("/latest")
+def cek_view(x_view_token: str = Header(default="")):
+    """Token tampilan dikirim lewat header (bukan di URL) supaya tidak muncul di log server."""
+    if not VIEW_TOKEN:
+        raise HTTPException(status_code=503, detail="VIEW_TOKEN belum diatur di .env")
+    if not secrets.compare_digest(x_view_token.encode(), VIEW_TOKEN.encode()):
+        raise HTTPException(status_code=401, detail="Token tampilan salah")
+
+@app.get("/api/state", dependencies=[Depends(cek_view)])
+async def api_state():
+    now = sekarang()
+    d, seen = state.data, state.last_seen
+    umur = (now - seen).total_seconds() if seen else None
+    h = q("SELECT lampu_detik, ac_detik FROM harian WHERE tanggal=?", (now.date().isoformat(),))
+    return {
+        "waktu": now.isoformat(timespec="seconds"),
+        "terhubung": umur is not None and umur <= TIMEOUT_OFFLINE,
+        "umur_detik": round(umur, 1) if umur is not None else None,
+        "suhu": d.suhu if d else None,
+        "lampu": d.lampu if d else None,
+        "ac": d.ac if d else None,
+        "orang": d.orang if d else None,
+        "detik_sejak_gerakan": (d.detik_sejak_gerakan + int(umur)) if d and umur is not None else None,
+        "boros_detik": int(state.boros_detik),
+        "batas_alert": BATAS_ALERT,
+        "alarm": state.sudah_kirim,
+        "rupiah_hari_ini": round(hitung_rupiah(h[0][0], h[0][1]), 2) if h else 0.0,
+    }
+
+@app.get("/api/log", dependencies=[Depends(cek_view)])
+async def api_log(n: int = 100):
+    return list(LOG)[-max(1, min(n, 100)):]
+
+@app.get("/", include_in_schema=False)
+async def beranda():
+    return RedirectResponse("/web/")
+
+@app.get("/latest", dependencies=[Depends(cek_view)])
 async def data_terakhir():
     if state.data is None or state.last_seen is None:
         return {"terhubung": False, "data": None}
@@ -447,3 +502,6 @@ async def data_terakhir():
 @app.get("/health")
 async def health():
     return {"status": "ok"}
+
+if WEB_DIR.is_dir():       # halaman web dilayani dari folder web/ di root repo
+    app.mount("/web", StaticFiles(directory=str(WEB_DIR), html=True), name="web")

@@ -3,3 +3,4 @@ secrets.h
 data/*.db
 __pycache__/
 .venv/
+poster/*
