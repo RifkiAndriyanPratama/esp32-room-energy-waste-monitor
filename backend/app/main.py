@@ -166,7 +166,7 @@ async def kirim_peringatan(d: Data, durasi: float, now: datetime) -> bool:
 # logika
 async def proses_data(d: Data, now: datetime):
     tgl = now.date().isoformat()
-    if state.tanggal_dibuat != tgl:           # pastikan hari ini punya baris di tabel harian
+    if state.tanggal_dibuat != tgl: #hari ini
         q("INSERT OR IGNORE INTO harian(tanggal) VALUES(?)", (tgl,), commit=True)
         state.tanggal_dibuat = tgl
 
@@ -193,7 +193,7 @@ async def proses_data(d: Data, now: datetime):
                  lampu_detik = lampu_detik + excluded.lampu_detik,
                  ac_detik = ac_detik + excluded.ac_detik""", (tgl, lampu_s, ac_s), commit=True)
 
-    # Peringatan: sekali per kejadian boros, dicoba ulang tiap RETRY_KIRIM detik jika gagal terkirim
+    # kirim ulang 
     boros = (not d.orang) and (d.lampu or d.ac)
     if boros:
         state.boros_detik += dt
@@ -277,7 +277,7 @@ def teks_histori(d: int, m: int, y: int) -> str:
             f"Grafik: /grafik_{d}_{m}_{y % 100}")
 
 # grafik
-_plot_lock = threading.Lock()      # pyplot tidak aman dipakai bersamaan dari beberapa thread
+_plot_lock = threading.Lock()
 WARNA = {"orang": "#1D9E75", "lampu": "#EF9F27", "ac": "#378ADD", "boros": "#E24B4A"}
 
 def _gambar(fig) -> io.BytesIO:
@@ -356,7 +356,7 @@ async def kirim_grafik(update: Update, fungsi, *args):
     def kerja():
         with _plot_lock:
             return fungsi(*args)
-    buf = await asyncio.to_thread(kerja)       # menggambar tidak boleh menahan penerimaan data ESP32
+    buf = await asyncio.to_thread(kerja)
     if buf is None:
         await update.message.reply_text("Belum ada data untuk grafik ini. Kirim /histori untuk melihat tanggal yang tersedia.")
         return
@@ -396,11 +396,9 @@ async def cmd_grafik_tgl(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     await kirim_grafik(update, grafik_harian, tgl)
 
 async def cmd_id(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
-    # hanya menampilkan ID chat tempat perintah dipanggil (berguna untuk mencari ID grup)
     await update.message.reply_text(f"Chat ID: {update.effective_chat.id}")
 
 async def on_error(update: object, ctx: ContextTypes.DEFAULT_TYPE):
-    # ringkas: cukup nama errornya, tanpa traceback panjang
     print("Error bot:", type(ctx.error).__name__)
 
 # api
@@ -503,5 +501,5 @@ async def data_terakhir():
 async def health():
     return {"status": "ok"}
 
-if WEB_DIR.is_dir():       # halaman web dilayani dari folder web/ di root repo
+if WEB_DIR.is_dir():       # halaman web
     app.mount("/web", StaticFiles(directory=str(WEB_DIR), html=True), name="web")

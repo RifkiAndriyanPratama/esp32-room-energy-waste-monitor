@@ -75,12 +75,3 @@ Catatan: kompresor AC menyala dan mati bergantian, sehingga daya rata-rata biasa
 |---|---|
 | `TIMEOUT_KOSONG` | 10000 | 300000 |
 | `BATAS_ALERT` | 15000 | 600000 |
-
-## Pemeriksaan akhir
-
-| Uji | Hasil yang diharapkan | Lulus |
-|---|---|---|
-| Sorot LDR, tidak bergerak | `lampu=ON`, setelah `BATAS_ALERT` ada peringatan | v |
-| Lambaikan tangan | `orang=ADA`, hitungan boros kembali 0 | v |
-| Dekatkan es batu (dalam plastik) ke DHT22 | `AC=ON` | v |
-| Putus WiFi saat peringatan | Peringatan dikirim setelah WiFi pulih | v |

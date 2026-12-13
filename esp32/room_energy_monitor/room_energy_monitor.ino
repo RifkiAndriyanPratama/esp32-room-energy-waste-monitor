@@ -9,13 +9,13 @@
 #endif
 
 #define PIN_DHT   4
-#define PIN_LDR   34   // sensor cahaya: membaca apakah lampu ruangan menyala
-#define PIN_PIR   27   // sensor gerak: deteksi orang
-#define PIN_LAMPU 33   // LED indikator ada orang (BUKAN lampu ruangan)
+#define PIN_LDR   34   
+#define PIN_PIR   27
+#define PIN_LAMPU 33   // LED indikator ada orang
 
 DHT dht(PIN_DHT, DHT22);
 
-// ===== Konfigurasi =====
+// Konfigurasi
 const float SUHU_NORMAL = 30.0;
 const float TURUN_ON    = 3.0;
 const float TURUN_OFF   = 1.0;
@@ -30,7 +30,7 @@ const uint32_t INTERVAL_SAMPEL = 2000UL;    // baca LDR tiap 2 dtk (saat LED men
 const uint32_t JENDELA_SAMPEL  = 100UL;     // LED mati selama 100 ms sebelum LDR dibaca
 const uint32_t JEDA_STABIL_LDR = 1500UL;    // perubahan terang/gelap harus stabil sekian ms
 
-// ===== Logika =====
+// Logika
 bool gelapTerdeteksi(int rawDigital) {
   bool isHigh = (rawDigital == HIGH);
   return LDR_GELAP_HIGH ? isHigh : !isHigh;
@@ -49,14 +49,14 @@ void tulisPinLampu(bool aktif) {
   digitalWrite(PIN_LAMPU, level);
 }
 
-// ===== Variabel status =====
+// Variabel status
 uint32_t lastMotion = 0, lastDht = 0, lastPrint = 0, lastWifi = 0, lastKirim = 0;
 bool lamp = false, ac = false, adaOrang = false;   // lamp = lampu RUANGAN (dari LDR)
 bool lastLamp = false, lastAc = false, lastAda = true;
 int lastKode = 0;
 float suhu = NAN;
 
-// Status LDR (terpisah dari PIR)
+// Status LDR
 bool ruanganTerang = false;       // status terang yang sudah stabil
 bool kandidatTerang = false;      // pembacaan terbaru yang sedang diuji
 uint32_t kandidatSejak = 0;
@@ -157,7 +157,7 @@ void loop() {
     if (!isnan(t)) suhu = t;
   }
 
-  // --- LDR: lampu ruangan, dibaca terpisah dari indikator PIR ---
+  // LDR: lampu ruangan, dibaca terpisah dari indikator PIR
   bool ledNyala = adaOrang;
   if (SAMPEL_LDR_LED_MATI && adaOrang) {
     if (sedangSampel) {
