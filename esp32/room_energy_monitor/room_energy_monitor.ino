@@ -16,7 +16,7 @@
 DHT dht(PIN_DHT, DHT22);
 
 // Konfigurasi
-const float SUHU_NORMAL = 30.0;
+const float SUHU_NORMAL = 23.0;
 const float TURUN_ON    = 3.0;
 const float TURUN_OFF   = 1.0;
 const bool  LDR_GELAP_HIGH   = true;   // ubah ke false jika terbaca terbalik
@@ -114,7 +114,7 @@ void setup() {
   pinMode(PIN_PIR, INPUT);
   pinMode(PIN_LDR, INPUT);
   pinMode(PIN_LAMPU, OUTPUT);
-  tulisPinLampu(false);        // LED indikator mati dulu agar LDR dibaca murni
+  tulisPinLampu(false);
   dht.begin();
 
   delay(200);

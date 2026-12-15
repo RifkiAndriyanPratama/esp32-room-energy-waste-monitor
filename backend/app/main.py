@@ -13,7 +13,7 @@ from typing import Optional
 from zoneinfo import ZoneInfo
 
 import matplotlib
-matplotlib.use("Agg")          # tanpa jendela, hanya menghasilkan gambar
+matplotlib.use("Agg")
 import matplotlib.dates as mdates
 import matplotlib.pyplot as plt
 from dotenv import load_dotenv

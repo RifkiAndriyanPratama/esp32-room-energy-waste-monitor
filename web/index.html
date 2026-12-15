@@ -19,6 +19,17 @@
   @media (prefers-reduced-motion: reduce) { .scene-wrap.alarm::after { animation:none; box-shadow:inset 0 0 90px rgba(248,113,113,.3); } }
   #canvas3d { display:block; width:100%; height:100%; cursor:grab; }
   #canvas3d:active { cursor:grabbing; }
+
+  /* Label nama + panah (hanya saat zoom poster) */
+  #tagLayer { position:absolute; inset:0; pointer-events:none; overflow:hidden; opacity:0; transition:opacity .35s; }
+  #tagLayer.show { opacity:1; }
+  #tagLayer svg { position:absolute; inset:0; width:100%; height:100%; }
+  #tagLayer line { stroke:#f87171; stroke-width:3; stroke-linecap:round; }
+  .tag { position:absolute; left:0; top:0; transform:translate(-50%,-50%); font:700 15px var(--disp); white-space:nowrap;
+    padding:8px 16px; border-radius:12px; background:rgba(15,21,32,.88); color:#fff;
+    border:1px solid rgba(248,113,113,.7); box-shadow:0 8px 20px rgba(0,0,0,.4); }
+  @media (max-width:820px) { .tag { font-size:12px; padding:5px 10px; } }
+
   .hud-top { position:absolute; top:14px; left:14px; right:14px; display:flex; justify-content:space-between; align-items:center; gap:10px; pointer-events:none; }
   .hud-top > * { pointer-events:auto; }
   .badge { display:flex; align-items:center; gap:9px; font-family:var(--disp); background:rgba(15,21,32,.82); border:1px solid rgba(148,163,184,.22); border-radius:999px; padding:8px 15px; backdrop-filter:blur(10px); box-shadow:0 8px 24px rgba(0,0,0,.35); }
@@ -75,11 +86,20 @@
 <div class="layout">
   <div class="scene-wrap" id="sceneWrap">
     <canvas id="canvas3d"></canvas>
+    <div id="tagLayer">
+      <svg>
+        <defs>
+          <marker id="ah" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M0 0L10 5L0 10z" fill="#f87171"/>
+          </marker>
+        </defs>
+      </svg>
+    </div>
     <div class="hud-top">
       <div class="badge"><span class="dot" id="alatDot"></span><strong>Kamar 3D</strong> Alat: <span id="alatStatus" class="mati">terputus</span></div>
       <button id="btnKembali" class="btn" hidden>Kembali ke Kamar</button>
     </div>
-    <div class="hud-tip" id="hudTip">Drag: putar · Scroll: zoom · Klik AC (lihat suhu) atau klik laptop (lihat serial/log)</div>
+    <div class="hud-tip" id="hudTip">Drag: putar · Scroll: zoom · Klik AC (lihat suhu), laptop (lihat serial/log), atau poster</div>
   </div>
 
   <aside>
@@ -652,6 +672,56 @@ canvas.addEventListener("pointermove", (e) => {
   canvas.style.cursor = zoomMode ? "grab" : (deteksiKlikObjek(e) ? "pointer" : "grab");
 });
 
+// --- Label nama + panah di poster (hanya tampil saat Zoom Poster) ---
+// u,v   = posisi ujung panah di foto (0..1, dari kiri-atas)
+// dx,dy = posisi label relatif ke ujung panah, dalam satuan "tinggi poster"
+const ORANG_POSTER = [
+  { nama: "Nama 1", u: 0.735, v: 0.134, dx:  0.54, dy: -0.07 },  // berdiri di belakang (kanan atas)
+  { nama: "Nama 2", u: 0.170, v: 0.330, dx: -0.43, dy: -0.05 },  // kiri tengah
+  { nama: "Nama 3", u: 0.865, v: 0.685, dx:  0.48, dy:  0.06 },  // depan (selfie)
+];
+
+const tagLayer = $("tagLayer");
+const tagSvg = tagLayer.querySelector("svg");
+const tagItems = ORANG_POSTER.map((o) => {
+  const el = document.createElement("div");
+  el.className = "tag";
+  el.textContent = o.nama;
+  tagLayer.appendChild(el);
+  const ln = document.createElementNS("http://www.w3.org/2000/svg", "line");
+  ln.setAttribute("marker-end", "url(#ah)");
+  tagSvg.appendChild(ln);
+  return { o, el, ln };
+});
+
+const _p = new THREE.Vector3();
+function keLayar(v) {
+  _p.copy(v).project(camera);
+  return { x: (_p.x * 0.5 + 0.5) * canvas.clientWidth, y: (-_p.y * 0.5 + 0.5) * canvas.clientHeight };
+}
+
+function updateTags() {
+  const aktif = zoomMode === "poster" && !animGoalPos;
+  tagLayer.classList.toggle("show", aktif);
+  if (!aktif) return;
+
+  poster.updateWorldMatrix(true, false);
+  const atas = keLayar(poster.localToWorld(new THREE.Vector3(0, 0.5, 0)));
+  const bawah = keLayar(poster.localToWorld(new THREE.Vector3(0, -0.5, 0)));
+  const ph = Math.abs(bawah.y - atas.y);   // tinggi poster di layar (px)
+
+  for (const { o, el, ln } of tagItems) {
+    const a = keLayar(poster.localToWorld(new THREE.Vector3(o.u - 0.5, 0.5 - o.v, 0.01)));
+    const lx = a.x + o.dx * ph, ly = a.y + o.dy * ph;
+    el.style.left = lx + "px";
+    el.style.top = ly + "px";
+    // garis mulai dari sisi label yang menghadap orang
+    const sx = lx + (o.dx > 0 ? -1 : 1) * (el.offsetWidth / 2);
+    ln.setAttribute("x1", sx); ln.setAttribute("y1", ly);
+    ln.setAttribute("x2", a.x); ln.setAttribute("y2", a.y);
+  }
+}
+
 // Sinkronisasi State ke 3D 
 let isAlarm = false;
 let isAcOn = false;
@@ -725,6 +795,7 @@ function animate() {
   }
 
   controls.update();
+  updateTags();
   renderer.render(scene, camera);
 }
 animate();
