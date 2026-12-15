@@ -110,7 +110,7 @@ dicetak ke Serial Monitor (115200 baud).
 | `ALLOWED_CHAT_IDS` | - | Wajib. Chat ID yang dilayani, pisahkan dengan koma |
 | `API_KEY` | kosong | Kunci yang dikirim ESP32 lewat header `X-API-Key` |
 | `VIEW_TOKEN` | kosong | Token halaman web lewat header `X-View-Token` (wajib agar `/api/*` bisa dibuka) |
-| `WATT_LAMPU` | 10 | Daya lampu (watt) |
+| `WATT_LAMPU` | 35 | Daya lampu (watt) |
 | `WATT_AC` | 500 | Daya AC (watt) |
 | `TARIF_KWH` | 1500 | Tarif listrik per kWh (Rp) |
 | `BATAS_ALERT_DETIK` | 600 | Lama boros berturut-turut sebelum peringatan dikirim |
